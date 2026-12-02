@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heart Rate Monitor</title>
+<style>
+  body { font-family: Tahoma, Arial, sans-serif; background: #f2f2f2; color: #222;
+         max-width: 480px; margin: 0 auto; padding: 16px; text-align: center; }
+  .banner { padding: 14px; border-radius: 10px; background: #d9ecd5; margin-bottom: 18px; }
+  .banner.wait { background: #f3e9b8; }
+  h2 { margin: 18px 0 6px; font-size: 1.1rem; }
+  h3 { margin: 22px 0 6px; font-size: 1rem; text-align: left; }
+  .big { font-size: 3.2rem; font-weight: bold; margin: 6px 0 14px; }
+  .btn { background: #d9302c; color: #fff; border: 0; border-radius: 6px;
+         padding: 10px 18px; font-size: 1rem; font-family: inherit; cursor: pointer; }
+  .link { color: #1a5fb4; text-decoration: underline; cursor: pointer; font-size: .95rem; }
+  #chart { background: #e9e9e9; width: 100%; height: 200px; margin: 8px 0 14px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; }
+  th, td { border: 1px solid #ccc; padding: 8px; }
+  th { background: #f6f6f6; }
+  .low { color: #c0392b; font-weight: bold; }   /* SpO2 ต่ำกว่า 95 */
+  .small { color: #666; font-size: .85rem; margin-top: 4px; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+
+<!-- ===== หน้าที่ 1: ค่าล่าสุด ===== -->
+<div id="pageMain">
+  <div class="banner wait" id="banner">กำลังโหลด...</div>
+
+  <h2>Heart Rate</h2>
+  <div class="big" id="bpm">-- BPM</div>
+
+  <h2>SpO2</h2>
+  <div class="big" id="spo2">-- %</div>
+
+  <button class="btn" onclick="showPage('history')">ดูประวัติการวัด</button>
+</div>
+
+<!-- ===== หน้าที่ 2: ประวัติ ===== -->
+<div id="pageHistory" class="hide">
+  <button class="btn" onclick="showPage('main')">← กลับหน้าวัด</button>
+
+  <h2>กราฟชีพจร (BPM)</h2>
+  <svg id="chart" viewBox="0 0 300 200" preserveAspectRatio="none"></svg>
+
+  <h2>ตาราง (แยกตามวัน ใหม่สุดอยู่บน)</h2>
+  <div id="days"></div>
+
+  <p style="margin-top:22px">
+    <span class="link" onclick="hideOld()">ซ่อนข้อมูลเก่า</span>
+    &nbsp;|&nbsp;
+    <span class="link" onclick="showAll()">แสดงข้อมูลทั้งหมด</span>
+  </p>
+  <div class="small">การซ่อนมีผลเฉพาะในเบราว์เซอร์เครื่องนี้ ข้อมูลจริงยังเก็บอยู่ใน ThingSpeak</div>
+</div>
+
+<script>
+// ---------- 1) ตั้งค่า ----------
+var CHANNEL_ID = "3605251";        // Channel ID ของ ThingSpeak
+var HIDE_KEY = "hideBefore";       // ชื่อที่ใช้จำเวลา "ซ่อนข้อมูลก่อนหน้านี้"
+
+// ---------- 2) ตัวช่วยเล็กๆ ----------
+function pad(n) { return (n < 10 ? "0" : "") + n; }
+
+function fmtTime(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); }
+function fmtFull(d) { return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + " " + fmtTime(d); }
+
+// ข้อความวันที่ เช่น "2 ธันวาคม 2569"
+function fmtDay(d) {
+  return d.toLocaleDateString("th-TH", { day: "numeric", month: "long", year: "numeric" });
+}
+
+// สลับหน้า (หน้าวัด / หน้าประวัติ)
+function showPage(name) {
+  document.getElementById("pageMain").className = (name === "main") ? "" : "hide";
+  document.getElementById("pageHistory").className = (name === "history") ? "" : "hide";
+}
+
+// ---------- 3) ซ่อน / แสดงข้อมูลเก่า (จำไว้ในเบราว์เซอร์) ----------
+function getHideTime() {
+  try { return Number(localStorage.getItem(HIDE_KEY)) || 0; } catch (e) { return 0; }
+}
+function hideOld() {
+  if (!confirm("ซ่อนข้อมูลทั้งหมดที่มีอยู่ตอนนี้ใช่ไหม?\n(ข้อมูลยังอยู่ใน ThingSpeak และกด \"แสดงข้อมูลทั้งหมด\" เพื่อเอากลับมาได้)")) return;
+  try { localStorage.setItem(HIDE_KEY, String(Date.now())); } catch (e) {}
+  load();
+}
+function showAll() {
+  try { localStorage.removeItem(HIDE_KEY); } catch (e) {}
+  load();
+}
+
+// ---------- 4) วาดกราฟ BPM (เส้นสีแดง) ----------
+function drawChart(values) {                 // values = BPM เรียงจากเก่า -> ใหม่
+  var svg = document.getElementById("chart");
+  if (values.length < 2) { svg.innerHTML = ""; return; }
+  var lo = Math.min.apply(null, values) - 5;
+  var hi = Math.max.apply(null, values) + 5;
+  var pts = values.map(function (v, i) {
+    var x = 10 + i * 280 / (values.length - 1);        // ซ้าย -> ขวา
+    var y = 190 - (v - lo) / (hi - lo) * 180;          // ค่ามาก = อยู่สูง
+    return x.toFixed(1) + "," + y.toFixed(1);
+  }).join(" ");
+  svg.innerHTML = '<polyline points="' + pts + '" fill="none" stroke="#d9302c" ' +
+                  'stroke-width="3" vector-effect="non-scaling-stroke"/>';
+}
+
+// ---------- 5) ดึงข้อมูลจาก ThingSpeak ----------
+function load() {
+  var url = "https://api.thingspeak.com/channels/" + CHANNEL_ID + "/feeds.json?results=800";
+  fetch(url)
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      var hideBefore = getHideTime();
+      // เก็บเฉพาะรายการที่มีทั้ง BPM และ SpO2 และไม่ถูกซ่อน แล้วกลับให้ "ใหม่สุดอยู่บน"
+      var rows = j.feeds.filter(function (f) {
+        return f.field1 && f.field2 && new Date(f.created_at).getTime() > hideBefore;
+      }).reverse();
+      var banner = document.getElementById("banner");
+
+      if (rows.length === 0) {
+        banner.className = "banner wait";
+        banner.textContent = hideBefore ? "ยังไม่มีค่าใหม่ (ซ่อนข้อมูลเก่าอยู่)" : "ยังไม่มีข้อมูล";
+        document.getElementById("bpm").textContent = "-- BPM";
+        document.getElementById("spo2").textContent = "-- %";
+        document.getElementById("days").innerHTML = "";
+        drawChart([]);
+        return;
+      }
+
+      // ค่าล่าสุด
+      var last = rows[0];
+      document.getElementById("bpm").textContent = Math.round(last.field1) + " BPM";
+      document.getElementById("spo2").textContent = Math.round(last.field2) + " %";
+      banner.className = "banner";
+      banner.textContent = "วัดล่าสุด ✅ " + fmtFull(new Date(last.created_at));
+
+      // ตารางแยกตามวัน: ขึ้นหัวข้อวันที่ใหม่ทุกครั้งที่วันเปลี่ยน
+      var html = "", day = "";
+      rows.forEach(function (f) {
+        var d = new Date(f.created_at);
+        var dayText = fmtDay(d);
+        if (dayText !== day) {                       // เจอวันใหม่
+          if (day !== "") html += "</table>";
+          day = dayText;
+          html += "<h3>" + day + "</h3><table><tr><th>เวลา</th><th>BPM</th><th>SpO2</th></tr>";
+        }
+        var spo = Math.round(f.field2);
+        html += "<tr><td>" + fmtTime(d) + "</td><td>" + Math.round(f.field1) + "</td>" +
+                "<td" + (spo < 95 ? ' class="low"' : "") + ">" + spo + "%</td></tr>";
+      });
+      document.getElementById("days").innerHTML = html + "</table>";
+
+      // กราฟ: เอา 30 ครั้งล่าสุด แล้วกลับเป็นเก่า -> ใหม่
+      var recent = rows.slice(0, 30).reverse().map(function (f) { return Math.round(f.field1); });
+      drawChart(recent);
+    })
+    .catch(function () {
+      var banner = document.getElementById("banner");
+      banner.className = "banner wait";
+      banner.textContent = "โหลดข้อมูลไม่ได้ (ตรวจว่า ThingSpeak ตั้งเป็น public แล้ว)";
+    });
+}
+
+load();
+setInterval(load, 15000);   // อัปเดตเองทุก 15 วินาที
+</script>
+</body>
+</html>
